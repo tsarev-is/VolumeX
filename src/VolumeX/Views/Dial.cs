@@ -15,8 +15,8 @@ namespace VolumeX.Views;
 /// optional scale around it, like the LED ring of an encoder on a mixing desk.
 /// </summary>
 /// <remarks>
-/// Pressing anywhere on the knob grabs it: the handle grows, and moving the finger right or left raises or lowers
-/// the value by the distance moved, so touching it never makes the value jump. The handle glides between steps.
+/// Pressing anywhere on the knob grabs it: the handle grows and follows the finger around the arc, see
+/// <see cref="DialRotation"/>; touching it never makes the value jump. The handle glides between steps.
 /// </remarks>
 public sealed class Dial : Control, ICustomHitTest
 {
@@ -90,11 +90,6 @@ public sealed class Dial : Control, ICustomHitTest
     private const double HaloOpacity = 0.22;
 
     /// <summary>
-    /// The finger travel for the whole range, in device-independent pixels: about one and a half knob widths.
-    /// </summary>
-    private const double DragDistance = 200;
-
-    /// <summary>
     /// How far past the current value, in steps, the finger must go to reach the next one. Above a half step,
     /// so a finger resting on the border between two values does not flicker between them.
     /// </summary>
@@ -113,9 +108,10 @@ public sealed class Dial : Control, ICustomHitTest
 
     private static readonly Typeface LabelTypeface = new(FontFamily.Default, FontStyle.Normal, FontWeight.Medium);
 
+    private readonly DialRotation _rotation = new(StartAngle, SweepAngle);
+
     private bool _isDragging;
-    private double _lastX;
-    private double _unsnapped;
+    private IPointer? _pointer;
 
     static Dial()
     {
@@ -332,8 +328,14 @@ public sealed class Dial : Control, ICustomHitTest
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        _unsnapped = Value;
-        _lastX = e.GetPosition(this).X;
+        if (_pointer is not null)
+        {
+            return;
+        }
+
+        _pointer = e.Pointer;
+        var finger = e.GetPosition(this) - Centre;
+        _rotation.Grab(finger.X, finger.Y, AngleOf(Value) - StartAngle);
         IsDragging = true;
 
         // The drag would otherwise scroll the page.
@@ -345,29 +347,29 @@ public sealed class Dial : Control, ICustomHitTest
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (!_isDragging)
+        if (e.Pointer != _pointer)
         {
             return;
         }
 
         e.Handled = true;
-        var x = e.GetPosition(this).X;
-        _unsnapped = Math.Clamp(_unsnapped + (x - _lastX) / DragDistance * (Maximum - Minimum), Minimum, Maximum);
-        _lastX = x;
-        if (Math.Abs(_unsnapped - Value) >= Step * SnapThreshold)
+        var finger = e.GetPosition(this) - Centre;
+        var unsnapped = Minimum + _rotation.Move(finger.X, finger.Y) / SweepAngle * (Maximum - Minimum);
+        if (Math.Abs(unsnapped - Value) >= Step * SnapThreshold)
         {
-            SetSnapped(_unsnapped);
+            SetSnapped(unsnapped);
         }
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
-        if (!_isDragging)
+        if (e.Pointer != _pointer)
         {
             return;
         }
 
+        _pointer = null;
         IsDragging = false;
         e.Pointer.Capture(null);
         e.Handled = true;
@@ -376,6 +378,12 @@ public sealed class Dial : Control, ICustomHitTest
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
+        if (e.Pointer != _pointer)
+        {
+            return;
+        }
+
+        _pointer = null;
         IsDragging = false;
     }
 

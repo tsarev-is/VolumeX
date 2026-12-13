@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Rendering;
 using VolumeX.Audio;
 
 namespace VolumeX.Views;
@@ -16,7 +17,7 @@ namespace VolumeX.Views;
 /// The curve is <see cref="EqualizerCurve"/>, the one the sound effect applies, flat beyond the outer bands;
 /// the bands sit on a logarithmic frequency axis, so equal columns are equal frequency ratios.
 /// </remarks>
-public sealed class EqualizerGraph : Control
+public sealed class EqualizerGraph : Control, ICustomHitTest
 {
     public static readonly StyledProperty<IReadOnlyList<double>?> ValuesProperty =
         AvaloniaProperty.Register<EqualizerGraph, IReadOnlyList<double>?>(nameof(Values), defaultBindingMode: BindingMode.TwoWay);
@@ -60,6 +61,7 @@ public sealed class EqualizerGraph : Control
     private const double LabelFontSize = 12;
 
     private int _draggedBand = -1;
+    private IPointer? _pointer;
 
     static EqualizerGraph()
     {
@@ -155,6 +157,14 @@ public sealed class EqualizerGraph : Control
         set => SetValue(HandleFillProperty, value);
     }
 
+    /// <summary>
+    /// The whole column of a band takes touches, not only the lines and the handles that are drawn.
+    /// </summary>
+    public bool HitTest(Point point)
+    {
+        return new Rect(Bounds.Size).Contains(point);
+    }
+
     public override void Render(DrawingContext context)
     {
         var values = Values;
@@ -206,7 +216,7 @@ public sealed class EqualizerGraph : Control
     {
         base.OnPointerPressed(e);
         var values = Values;
-        if (values is not { Count: > 0 } || Bounds.Width <= 0)
+        if (values is not { Count: > 0 } || Bounds.Width <= 0 || _pointer is not null)
         {
             return;
         }
@@ -215,6 +225,7 @@ public sealed class EqualizerGraph : Control
         _draggedBand = Math.Clamp((int)(position.X / (Bounds.Width / values.Count)), 0, values.Count - 1);
 
         // Vertical drags would otherwise scroll the page.
+        _pointer = e.Pointer;
         e.Pointer.Capture(this);
         e.PreventGestureRecognition();
         e.Handled = true;
@@ -225,7 +236,7 @@ public sealed class EqualizerGraph : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (_draggedBand < 0)
+        if (e.Pointer != _pointer)
         {
             return;
         }
@@ -237,20 +248,28 @@ public sealed class EqualizerGraph : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
-        if (_draggedBand < 0)
+        if (e.Pointer != _pointer)
         {
             return;
         }
 
-        _draggedBand = -1;
+        EndDrag();
         e.Pointer.Capture(null);
         e.Handled = true;
-        InvalidateVisual();
     }
 
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
+        if (e.Pointer == _pointer)
+        {
+            EndDrag();
+        }
+    }
+
+    private void EndDrag()
+    {
+        _pointer = null;
         _draggedBand = -1;
         InvalidateVisual();
     }
