@@ -5,8 +5,8 @@
         <!-- Android 12+: tested target range is Android 12–16. -->
         <SupportedOSPlatformVersion>31</SupportedOSPlatformVersion>
         <ApplicationId>com.volumex</ApplicationId>
-        <ApplicationVersion>2</ApplicationVersion>
-        <ApplicationDisplayVersion>1.0.1</ApplicationDisplayVersion>
+        <ApplicationVersion>3</ApplicationVersion>
+        <ApplicationDisplayVersion>1.0.2</ApplicationDisplayVersion>
         <AndroidManifest>AndroidManifest.xml</AndroidManifest>
     </PropertyGroup>
 
