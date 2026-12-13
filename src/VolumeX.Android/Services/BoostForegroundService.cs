@@ -1,6 +1,5 @@
 using Android.App;
 using Android.Content;
-using Android.Content.PM;
 using Android.Content.Res;
 using Android.OS;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,11 +28,16 @@ public sealed class BoostForegroundService : Service
     private IAudioBoostService? _boost;
     private ILogger<BoostForegroundService>? _logger;
     private Handler? _handler;
+    private int _lastStartId;
+    private bool _isDestroyed;
+
+    private static volatile bool _isRunning;
 
     /// <summary>
-    /// True between creation and destruction of the service.
+    /// The service is there and stays: false as soon as it decides to stop, so that switching the sound back on
+    /// right then starts it again.
     /// </summary>
-    public static bool IsRunning { get; private set; }
+    public static bool IsRunning => _isRunning;
 
     public override IBinder? OnBind(Intent? intent)
     {
@@ -43,42 +47,38 @@ public sealed class BoostForegroundService : Service
     public override void OnCreate()
     {
         base.OnCreate();
-        IsRunning = true;
+        _isRunning = true;
 
         var services = MainApplication.Services;
         _boost = services.GetRequiredService<IAudioBoostService>();
         _logger = services.GetRequiredService<ILogger<BoostForegroundService>>();
         _handler = new Handler(Looper.MainLooper!);
         _boost.StateChanged += OnBoostStateChanged;
+        BoostNotifications.EnsureChannel(this);
     }
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
+        _lastStartId = startId;
         var boost = _boost!;
         if (!TryStartForeground(boost.State))
         {
-            StopSelf();
+            _isRunning = false;
+            StopSelfResult(startId);
             return StartCommandResult.NotSticky;
         }
 
-        switch (intent?.Action)
+        _isRunning = true;
+        if (intent?.Action == ActionStop)
         {
-            case ActionStop:
-                _logger!.LogInformation("Turn off requested from the notification.");
-                _ = boost.DisableAllAsync();
-                break;
-            case null:
-                // Restarted by the system after the process was killed while the boost was on.
-                _logger!.LogInformation("Service restarted by the system; restoring the boost.");
-                _ = RestoreAfterRestartAsync(boost);
-                break;
-            default:
-                if (!boost.State.IsAnyEnabled)
-                {
-                    StopNow();
-                }
-
-                break;
+            _logger!.LogInformation("Turn off requested from the notification.");
+            _ = boost.DisableAllAsync();
+        }
+        else
+        {
+            // After the process was killed the system starts the service again, with no intent or with the last one:
+            // the boost is then still to be restored. Otherwise there is nothing to restore.
+            _ = RestoreAsync(boost);
         }
 
         return StartCommandResult.Sticky;
@@ -89,6 +89,7 @@ public sealed class BoostForegroundService : Service
         base.OnConfigurationChanged(newConfig);
 
         // The language may have changed; the application has already switched the culture by now.
+        BoostNotifications.EnsureChannel(this);
         var state = _boost!.State;
         if (state.IsAnyEnabled)
         {
@@ -98,7 +99,8 @@ public sealed class BoostForegroundService : Service
 
     public override void OnDestroy()
     {
-        IsRunning = false;
+        _isRunning = false;
+        _isDestroyed = true;
         if (_boost is not null)
         {
             _boost.StateChanged -= OnBoostStateChanged;
@@ -111,16 +113,8 @@ public sealed class BoostForegroundService : Service
     {
         try
         {
-            var notification = BoostNotifications.Build(this, state);
-            if (OperatingSystem.IsAndroidVersionAtLeast(34))
-            {
-                StartForeground(BoostNotifications.NotificationId, notification, ForegroundService.TypeSpecialUse);
-            }
-            else
-            {
-                StartForeground(BoostNotifications.NotificationId, notification);
-            }
-
+            // The service type comes from the manifest.
+            StartForeground(BoostNotifications.NotificationId, BoostNotifications.Build(this, state));
             return true;
         }
         catch (Exception exception)
@@ -131,7 +125,7 @@ public sealed class BoostForegroundService : Service
         }
     }
 
-    private async Task RestoreAfterRestartAsync(IAudioBoostService boost)
+    private async Task RestoreAsync(IAudioBoostService boost)
     {
         try
         {
@@ -139,33 +133,40 @@ public sealed class BoostForegroundService : Service
         }
         catch (Exception exception)
         {
-            _logger!.LogError(exception, "Restoring the boost after a restart failed.");
+            _logger!.LogError(exception, "Restoring the boost failed.");
         }
 
-        if (!boost.State.IsAnyEnabled)
-        {
-            _handler!.Post(StopNow);
-        }
+        _handler!.Post(FollowBoost);
     }
 
     private void OnBoostStateChanged(object? sender, AudioBoostState state)
     {
-        _handler!.Post(() =>
-        {
-            if (state.IsAnyEnabled)
-            {
-                BoostNotifications.Update(this, state);
-            }
-            else
-            {
-                StopNow();
-            }
-        });
+        _handler!.Post(FollowBoost);
     }
 
-    private void StopNow()
+    /// <summary>
+    /// Shows the current state in the notification, or stops the service when nothing is switched on any more.
+    /// </summary>
+    private void FollowBoost()
     {
+        if (_isDestroyed)
+        {
+            return;
+        }
+
+        // First this, then the state: whatever is switched on from here on starts the service again.
+        _isRunning = false;
+        var state = _boost!.State;
+        if (state.IsAnyEnabled)
+        {
+            _isRunning = true;
+            BoostNotifications.Update(this, state);
+            return;
+        }
+
+        // With the id a start that is already on its way keeps the service; a plain StopSelf would drop it, and
+        // Android crashes an app whose foreground service never came up.
         StopForeground(StopForegroundFlags.Remove);
-        StopSelf();
+        StopSelfResult(_lastStartId);
     }
 }

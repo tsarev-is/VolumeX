@@ -11,8 +11,8 @@ namespace VolumeX.Android.Services;
 /// </summary>
 /// <remarks>
 /// The app does not hold POST_NOTIFICATIONS, so on Android 13+ the notification never reaches the shade: the
-/// service shows up only under "Active apps" in quick settings. On Android 12 it sits silently, collapsed at the
-/// bottom of the shade, without a status bar icon.
+/// service shows up only under "Active apps" in quick settings. On Android 12 it sits silently in the shade with an
+/// icon in the status bar: Android raises a foreground service's channel to at least low importance.
 /// </remarks>
 internal static class BoostNotifications
 {
@@ -20,14 +20,11 @@ internal static class BoostNotifications
 
     private const string ChannelId = "service";
 
-    /// <summary>
-    /// The earlier, low-importance channel; removed so it does not linger in the app's notification settings.
-    /// </summary>
-    private const string ObsoleteChannelId = "boost";
-
-    private const int OpenAppRequestCode = 0;
     private const int TurnOffRequestCode = 1;
 
+    /// <summary>
+    /// Creates the channel; on later calls renames it, which keeps it in the current language.
+    /// </summary>
     public static void EnsureChannel(Context context)
     {
         var manager = NotificationManager.FromContext(context);
@@ -36,38 +33,17 @@ internal static class BoostNotifications
             return;
         }
 
-        // Re-creating an existing channel only renames it, which keeps it in the current language.
-        var channel = new NotificationChannel(ChannelId, context.GetString(Resource.String.notification_channel_name), NotificationImportance.Min)
+        var channel = new NotificationChannel(ChannelId, context.GetString(Resource.String.notification_channel_name), NotificationImportance.Low)
         {
             Description = context.GetString(Resource.String.notification_channel_description),
         };
         channel.SetShowBadge(false);
         channel.SetSound(null, null);
         manager.CreateNotificationChannel(channel);
-
-        if (manager.GetNotificationChannel(ObsoleteChannelId) is not null)
-        {
-            try
-            {
-                manager.DeleteNotificationChannel(ObsoleteChannelId);
-            }
-            catch (Java.Lang.SecurityException)
-            {
-                // Still attached to the running service; it goes on the next start.
-            }
-        }
     }
 
     public static Notification Build(Context context, AudioBoostState state)
     {
-        EnsureChannel(context);
-
-        var openApp = PendingIntent.GetActivity(
-            context,
-            OpenAppRequestCode,
-            new Intent(context, typeof(MainActivity)).SetFlags(ActivityFlags.SingleTop),
-            PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
-
         var turnOff = PendingIntent.GetService(
             context,
             TurnOffRequestCode,
@@ -81,7 +57,7 @@ internal static class BoostNotifications
             .SetSmallIcon(Resource.Drawable.ic_notification)!
             .SetContentTitle(title)!
             .SetContentText(text)!
-            .SetContentIntent(openApp)!
+            .SetContentIntent(MainActivity.CreatePendingIntent(context))!
             .SetOngoing(true)!
             .SetOnlyAlertOnce(true)!
             .SetShowWhen(false)!
@@ -94,13 +70,13 @@ internal static class BoostNotifications
 
     private static (string Title, string Text) Describe(Context context, AudioBoostState state)
     {
-        if (state.Status == AudioBoostStatus.Error)
+        if (state.IsEnabled && state.Status == AudioBoostStatus.Error)
         {
             return (context.GetString(Resource.String.notification_boost_error),
                 state.Message ?? context.GetString(Resource.String.notification_recovering));
         }
 
-        if (state.Tone.Status == AudioBoostStatus.Error)
+        if (state.Tone.IsEnabled && state.Tone.Status == AudioBoostStatus.Error)
         {
             return (context.GetString(Resource.String.notification_tone_error),
                 state.Tone.Message ?? context.GetString(Resource.String.notification_recovering));

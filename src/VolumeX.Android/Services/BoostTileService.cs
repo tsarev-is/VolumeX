@@ -21,26 +21,33 @@ namespace VolumeX.Android.Services;
 [MetaData("android.service.quicksettings.TOGGLEABLE_TILE", Value = "true")]
 public sealed class BoostTileService : TileService
 {
+    private readonly global::Android.OS.Handler _handler = new(global::Android.OS.Looper.MainLooper!);
+
     private IAudioBoostService? _boost;
+    private BoostServiceLauncher? _launcher;
     private ILogger<BoostTileService>? _logger;
+    private bool _isListening;
 
     public override void OnCreate()
     {
         base.OnCreate();
         var services = MainApplication.Services;
         _boost = services.GetRequiredService<IAudioBoostService>();
+        _launcher = services.GetRequiredService<BoostServiceLauncher>();
         _logger = services.GetRequiredService<ILogger<BoostTileService>>();
     }
 
     public override void OnStartListening()
     {
         base.OnStartListening();
+        _isListening = true;
         _boost!.StateChanged += OnBoostStateChanged;
-        UpdateTile(_boost.State);
+        UpdateTile();
     }
 
     public override void OnStopListening()
     {
+        _isListening = false;
         _boost!.StateChanged -= OnBoostStateChanged;
         base.OnStopListening();
     }
@@ -48,30 +55,56 @@ public sealed class BoostTileService : TileService
     public override void OnClick()
     {
         base.OnClick();
-        var boost = _boost!;
-        _logger!.LogInformation($"Tile clicked; the boost is {(boost.State.IsEnabled ? "on" : "off")}.");
-        _ = boost.State.IsEnabled ? boost.DisableAsync() : boost.EnableAsync();
+        _logger!.LogInformation($"Tile clicked; the boost is {(_boost!.State.IsEnabled ? "on" : "off")}.");
+        _ = ToggleAsync();
+    }
+
+    private async Task ToggleAsync()
+    {
+        try
+        {
+            await _boost!.ToggleAsync();
+
+            // Android 14 does not let a tile start a foreground service; the app itself may, so it opens.
+            if (!_launcher!.EnsureRunning())
+            {
+                OpenApp();
+            }
+        }
+        catch (Exception exception)
+        {
+            _logger!.LogError(exception, "Switching the boost from the tile failed.");
+        }
+    }
+
+    private void OpenApp()
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(34))
+        {
+            StartActivityAndCollapse(MainActivity.CreatePendingIntent(this));
+        }
+        else
+        {
+            StartActivityAndCollapse(MainActivity.CreateIntent(this).AddFlags(ActivityFlags.NewTask));
+        }
     }
 
     private void OnBoostStateChanged(object? sender, AudioBoostState state)
     {
-        MainThread(() => UpdateTile(state));
+        _handler.Post(UpdateTile);
     }
 
-    private void UpdateTile(AudioBoostState state)
+    private void UpdateTile()
     {
-        var tile = QsTile;
-        if (tile is null)
+        // Android takes updates only while the tile is on screen.
+        if (!_isListening || QsTile is not { } tile)
         {
             return;
         }
 
-        tile.State = state.Status switch
-        {
-            AudioBoostStatus.Unsupported => TileState.Unavailable,
-            _ when state.IsEnabled => TileState.Active,
-            _ => TileState.Inactive,
-        };
+        var state = _boost!.State;
+        // Never Unavailable: such a tile takes no clicks, so one refusal would be final.
+        tile.State = state.IsEnabled ? TileState.Active : TileState.Inactive;
         tile.Label = GetString(Resource.String.tile_label);
         tile.Subtitle = state.Status switch
         {
@@ -81,10 +114,5 @@ public sealed class BoostTileService : TileService
             _ => GetString(Resource.String.tile_off),
         };
         tile.UpdateTile();
-    }
-
-    private void MainThread(Action action)
-    {
-        new global::Android.OS.Handler(global::Android.OS.Looper.MainLooper!).Post(action);
     }
 }
