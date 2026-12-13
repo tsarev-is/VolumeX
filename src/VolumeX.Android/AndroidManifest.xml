@@ -10,8 +10,10 @@
     <!-- No network permission: no ads, no analytics, nothing leaves the device. -->
 
     <!-- localeConfig: Android 13+ lets the user give the app its own language; it follows the system by default. -->
+    <!-- enableOnBackInvokedCallback: with the predictive back of Android 16 one press arrives twice, as a key, which
+         closes the open preset list, and as a callback, which then leaves the app; off, it arrives once as before. -->
     <application android:label="VolumeX" android:allowBackup="false" android:icon="@mipmap/appicon" android:roundIcon="@mipmap/appicon"
-                 android:localeConfig="@xml/locales_config">
+                 android:localeConfig="@xml/locales_config" android:enableOnBackInvokedCallback="false">
         <!-- No predefined type fits an app that processes, but does not play, audio; hence specialUse with an explanation. -->
         <service android:name="com.volumex.BoostForegroundService"
                  android:exported="false"
