@@ -16,62 +16,30 @@ namespace VolumeX.Android.Audio;
 /// Measured on Nothing Phone (3a), Android 16, Bluetooth A2DP at 16/16, gain +10.57 dB, level written to the HAL:
 /// a song mastered at −8.5 LUFS gets +7.7 dB (+5.0 dB with the limiter), a soundtrack at −12 LUFS +10.1 dB.
 /// </remarks>
-internal sealed class DynamicsProcessingEffect : ISoundEffect
+internal sealed class DynamicsProcessingEffect : AndroidSoundEffect<DynamicsProcessing>
 {
-    /// <summary>
-    /// Audio session 0: the global output mix.
-    /// </summary>
-    private const int GlobalOutputMix = 0;
-
     private const int Priority = 0;
     private const int ChannelCount = 2;
 
-    private readonly DynamicsProcessing _effect;
-    private readonly IReadOnlyList<EffectBand> _bands;
-    private readonly float[] _levels;
+    private static readonly IReadOnlyList<EffectBand> Bands = DynamicsProcessingBands.Default;
+
+    private readonly float[] _levels = new float[Bands.Count];
 
     public DynamicsProcessingEffect()
+        : base(Create())
     {
-        _bands = DynamicsProcessingBands.Default;
-        _levels = new float[_bands.Count];
-        BandFrequencies = _bands.Select(band => band.CentreFrequency).ToArray();
-
-        var preEq = new DynamicsProcessing.Eq(true, true, _bands.Count);
-        for (var band = 0; band < _bands.Count; band++)
-        {
-            preEq.SetBand(band, Band(band, 0));
-        }
-
-        var config = new DynamicsProcessing.Config.Builder(
-                (int)VariantType.FavorFrequencyResolution,
-                ChannelCount,
-                true,
-                _bands.Count,
-                false,
-                0,
-                false,
-                0,
-                false)
-            .SetPreferredFrameDuration(DynamicsProcessingBands.FrameDurationMilliseconds)!
-            .SetInputGainAllChannelsTo(0f)!
-            .SetPreEqAllChannelsTo(preEq)!
-            .Build();
-
-        _effect = new DynamicsProcessing(Priority, GlobalOutputMix, config);
     }
 
-    public string Name => "Dynamics Processing";
+    public override string Name => "Dynamics Processing";
 
-    public bool HasControl => AndroidEffects.HasControl(_effect);
+    public override IReadOnlyList<double> BandFrequencies { get; } = Bands.Select(band => band.CentreFrequency).ToArray();
 
-    public IReadOnlyList<double> BandFrequencies { get; }
-
-    public void SetGain(double decibels)
+    public override void SetGain(double decibels)
     {
-        _effect.SetInputGainAllChannelsTo((float)decibels);
+        Effect.SetInputGainAllChannelsTo((float)decibels);
     }
 
-    public void SetBandLevels(IReadOnlyList<double> decibels)
+    public override void SetBandLevels(IReadOnlyList<double> decibels)
     {
         if (decibels.Count != _levels.Length)
         {
@@ -87,24 +55,39 @@ internal sealed class DynamicsProcessingEffect : ISoundEffect
                 continue;
             }
 
-            _effect.SetPreEqBandAllChannelsTo(band, Band(band, level));
+            Effect.SetPreEqBandAllChannelsTo(band, Band(band, level));
             _levels[band] = level;
         }
     }
 
-    public void SetEnabled(bool enabled)
+    private static DynamicsProcessing Create()
     {
-        AndroidEffects.SetEnabled(_effect, enabled);
+        var preEq = new DynamicsProcessing.Eq(true, true, Bands.Count);
+        for (var band = 0; band < Bands.Count; band++)
+        {
+            preEq.SetBand(band, Band(band, 0));
+        }
+
+        var config = new DynamicsProcessing.Config.Builder(
+                (int)VariantType.FavorFrequencyResolution,
+                ChannelCount,
+                true,
+                Bands.Count,
+                false,
+                0,
+                false,
+                0,
+                false)
+            .SetPreferredFrameDuration(DynamicsProcessingBands.FrameDurationMilliseconds)!
+            .SetInputGainAllChannelsTo(0f)!
+            .SetPreEqAllChannelsTo(preEq)!
+            .Build();
+
+        return new DynamicsProcessing(Priority, GlobalOutputMix, config);
     }
 
-    public void Dispose()
+    private static DynamicsProcessing.EqBand Band(int band, float gainDecibels)
     {
-        _effect.Release();
-        _effect.Dispose();
-    }
-
-    private DynamicsProcessing.EqBand Band(int band, float gainDecibels)
-    {
-        return new DynamicsProcessing.EqBand(true, (float)_bands[band].CutoffFrequency, gainDecibels);
+        return new DynamicsProcessing.EqBand(true, (float)Bands[band].CutoffFrequency, gainDecibels);
     }
 }

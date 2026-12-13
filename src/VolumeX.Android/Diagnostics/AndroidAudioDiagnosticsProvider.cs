@@ -24,6 +24,7 @@ internal sealed class AndroidAudioDiagnosticsProvider : IAudioDiagnosticsProvide
         AudioDeviceType.BluetoothA2dp,
         AudioDeviceType.BleHeadset,
         AudioDeviceType.BleSpeaker,
+        AudioDeviceType.HearingAid,
         AudioDeviceType.WiredHeadphones,
         AudioDeviceType.WiredHeadset,
         AudioDeviceType.UsbHeadset,
