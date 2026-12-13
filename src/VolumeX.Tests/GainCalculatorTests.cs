@@ -35,9 +35,9 @@ public sealed class GainCalculatorTests
     [TestCase(105, 127)]
     [TestCase(125, 581)]
     [TestCase(150, 1057)]
-    public void PercentToMillibels_RoundsToWholeMillibels(double percent, int expectedMillibels)
+    public void DecibelsToMillibels_RoundsToWholeMillibels(double percent, int expectedMillibels)
     {
-        Assert.That(GainCalculator.PercentToMillibels(percent), Is.EqualTo(expectedMillibels));
+        Assert.That(GainCalculator.DecibelsToMillibels(GainCalculator.PercentToDecibels(percent)), Is.EqualTo(expectedMillibels));
     }
 
     [TestCase(0.0, 0)]

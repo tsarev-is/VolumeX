@@ -56,14 +56,6 @@ public static class GainCalculator
     }
 
     /// <summary>
-    /// Millibels for a volume percentage.
-    /// </summary>
-    public static int PercentToMillibels(double percent)
-    {
-        return DecibelsToMillibels(PercentToDecibels(percent));
-    }
-
-    /// <summary>
     /// Clamps a percentage to the slider range and snaps it to the nearest step; garbage becomes the minimum.
     /// </summary>
     public static double Normalize(double percent)

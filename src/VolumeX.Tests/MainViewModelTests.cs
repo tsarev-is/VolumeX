@@ -345,6 +345,57 @@ public sealed class MainViewModelTests
     }
 
     [Test]
+    public void MovingABandBack_WhileTheFirstMoveIsRising_ShowsTheLastCurve()
+    {
+        using var service = CreateService(rampStepMilliseconds: 10);
+        using var viewModel = CreateViewModel(service);
+        viewModel.IsEqualizerEnabled = true;
+
+        viewModel.EqualizerGains = [12, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        viewModel.EqualizerGains = [4, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+        Assert.That(() => service.State.Tone.EqualizerGainsDecibels[0], Is.EqualTo(4).After(2000, 10));
+        Assert.That(() => viewModel.EqualizerGains[0], Is.EqualTo(4).After(200));
+    }
+
+    [Test]
+    public void PresetChosenAfterMovingABand_Wins()
+    {
+        using var service = CreateService(rampStepMilliseconds: 10);
+        using var viewModel = CreateViewModel(service);
+        viewModel.IsEqualizerEnabled = true;
+
+        viewModel.EqualizerGains = [12, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        viewModel.EqualizerGains = [4, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        viewModel.SelectedPreset = EqualizerPresets.Find("jazz");
+
+        Assert.That(() => service.State.Tone.EqualizerPresetId, Is.EqualTo("jazz").After(500));
+        Assert.That(() => viewModel.SelectedPreset.Id, Is.EqualTo("jazz").After(2000, 10));
+        Assert.That(_settings.Settings.EqualizerPresetId, Is.EqualTo("jazz"));
+    }
+
+    [Test]
+    public async Task BoostSwitchedOnElsewhere_StillShowsTheWarning()
+    {
+        using var viewModel = CreateViewModel();
+
+        await _service.ToggleAsync();
+
+        Assert.That(viewModel.IsWarningVisible, Is.True);
+    }
+
+    [Test]
+    public void GainDetails_AreShownOnlyWhileTheBoostWorks()
+    {
+        using var viewModel = CreateViewModel();
+        Assert.That(viewModel.GainDetailsText, Is.EqualTo("—"));
+
+        viewModel.IsBoostEnabled = true;
+
+        Assert.That(viewModel.GainDetailsText, Does.StartWith("+5,81"));
+    }
+
+    [Test]
     public void UnsupportedEqualizer_FlipsTheSwitchBackAndExplainsWhy()
     {
         _factory.Exception = new EffectUnavailableException("No equalizer here.");
@@ -359,14 +410,14 @@ public sealed class MainViewModelTests
         Assert.That(viewModel.IsBoostProblemVisible, Is.False);
     }
 
-    private AudioBoostService CreateService()
+    private AudioBoostService CreateService(int rampStepMilliseconds = 0)
     {
-        var options = new AudioBoostServiceOptions { RampStepDelay = TimeSpan.Zero, HealthCheckInterval = null };
+        var options = new AudioBoostServiceOptions { RampStepDelay = TimeSpan.FromMilliseconds(rampStepMilliseconds), HealthCheckInterval = null };
         return new AudioBoostService(_factory, _settings, options, TimeProvider.System, NullLogger<AudioBoostService>.Instance);
     }
 
-    private MainViewModel CreateViewModel()
+    private MainViewModel CreateViewModel(IAudioBoostService? service = null)
     {
-        return new MainViewModel(_service, _settings, _diagnostics, new ImmediateUiDispatcher(), NullLogger<MainViewModel>.Instance);
+        return new MainViewModel(service ?? _service, _settings, _diagnostics, new ImmediateUiDispatcher(), NullLogger<MainViewModel>.Instance);
     }
 }

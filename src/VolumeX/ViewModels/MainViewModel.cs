@@ -56,6 +56,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IsEqualizerEnabled = _state.Tone.IsEqualizerEnabled;
         _isSyncing = false;
         Diagnostics = diagnostics.Current;
+        ShowWarningOnFirstUse(_state.IsAnyEnabled);
 
         boost.StateChanged += OnBoostStateChanged;
         diagnostics.Changed += OnDiagnosticsChanged;
@@ -94,7 +95,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// The volume boost slider, always within the range and on a step.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(GainPercentText), nameof(GainDecibelsText), nameof(GainDetailsText))]
+    [NotifyPropertyChangedFor(nameof(GainPercentText), nameof(GainDecibelsText))]
     public partial double GainPercent { get; set; }
 
     /// <summary>
@@ -229,8 +230,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ? string.Format(CultureInfo.CurrentCulture, Strings.EffectFormat, name)
         : "—";
 
-    public string GainDetailsText => string.Format(CultureInfo.CurrentCulture, Strings.GainDetailsFormat,
-        GainCalculator.PercentToDecibels(GainPercent), GainCalculator.PercentToAmplitude(GainPercent));
+    /// <summary>
+    /// The gain the effect applies right now; none while the volume boost is off or does not work.
+    /// </summary>
+    public string GainDetailsText => _state.Status == AudioBoostStatus.Active
+        ? string.Format(CultureInfo.CurrentCulture, Strings.GainDetailsFormat, _state.GainDecibels, GainCalculator.PercentToAmplitude(_state.GainPercent))
+        : "—";
 
     [RelayCommand]
     private void AcknowledgeWarning()
@@ -270,7 +275,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _ = RunAsync(cancellationToken => _boost.SetGainAsync(normalized, cancellationToken));
+        _ = RunAsync(() => _boost.SetGainAsync(normalized));
     }
 
     partial void OnIsBassEnabledChanged(bool value)
@@ -281,7 +286,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         ShowWarningOnFirstUse(value);
-        _ = RunAsync(cancellationToken => _boost.SetBassEnabledAsync(value, cancellationToken));
+        _ = RunAsync(() => _boost.SetBassEnabledAsync(value));
     }
 
     partial void OnBassDecibelsChanged(double value)
@@ -298,7 +303,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _ = RunAsync(cancellationToken => _boost.SetBassAsync(normalized, cancellationToken));
+        _ = RunAsync(() => _boost.SetBassAsync(normalized));
     }
 
     partial void OnIsEqualizerEnabledChanged(bool value)
@@ -309,7 +314,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         ShowWarningOnFirstUse(value);
-        _ = RunAsync(cancellationToken => _boost.SetEqualizerEnabledAsync(value, cancellationToken));
+        _ = RunAsync(() => _boost.SetEqualizerEnabledAsync(value));
     }
 
     partial void OnEqualizerBandCountChanged(int value)
@@ -330,7 +335,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 : SelectedPreset.GainsFor(layout);
         });
 
-        _ = RunAsync(cancellationToken => _boost.SetEqualizerBandCountAsync(value, cancellationToken));
+        _ = RunAsync(() => _boost.SetEqualizerBandCountAsync(value));
     }
 
     partial void OnSelectedPresetChanged(EqualizerPreset value)
@@ -341,7 +346,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _ = RunAsync(cancellationToken => _boost.SetEqualizerPresetAsync(value.Id, cancellationToken));
+        // A curve still waiting for the engine was drawn before this choice.
+        Volatile.Write(ref _pendingGains, null);
+        _ = RunAsync(() => _boost.SetEqualizerPresetAsync(value.Id));
     }
 
     partial void OnEqualizerGainsChanged(IReadOnlyList<double> value)
@@ -367,7 +374,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             while (Interlocked.Exchange(ref _pendingGains, null) is { } gains)
             {
-                await RunAsync(cancellationToken => _boost.SetEqualizerGainsAsync(gains, cancellationToken));
+                await RunAsync(() => _boost.SetEqualizerGainsAsync(gains));
             }
 
             Volatile.Write(ref _isApplyingGains, 0);
@@ -375,6 +382,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             // A curve may have arrived between the last check and the reset.
             if (Volatile.Read(ref _pendingGains) is null || Interlocked.Exchange(ref _isApplyingGains, 1) != 0)
             {
+                // What the engine reported in the meantime was not shown.
+                _dispatcher.Post(() => ApplyState(_boost.State));
                 return;
             }
         }
@@ -396,11 +405,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task RunAsync(Func<CancellationToken, Task> operation)
+    private async Task RunAsync(Func<Task> operation)
     {
         try
         {
-            await operation(CancellationToken.None);
+            await operation();
         }
         catch (Exception exception)
         {
@@ -421,20 +430,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void ApplyState(AudioBoostState state)
     {
-        var previous = _state;
         _state = state;
+        ShowWarningOnFirstUse(state.IsAnyEnabled);
 
-        // The sliders and the curve are owned by the controls: echoing older engine states back would make them
-        // jump while dragging. The switches follow the engine, which flips them off when a device refuses, and
-        // a newly selected preset brings its curve.
+        // The sliders are owned by the controls: echoing older engine states back would make them jump while
+        // dragging. The switches follow the engine, which flips them off when a device refuses, and so does the
+        // equalizer, unless the user is drawing a curve: it is shown already and may be newer than this state.
         Sync(() =>
         {
             IsBoostEnabled = state.IsEnabled;
             IsBassEnabled = state.Tone.IsBassEnabled;
             IsEqualizerEnabled = state.Tone.IsEqualizerEnabled;
-            if (state.Tone.EqualizerPresetId != previous.Tone.EqualizerPresetId
-                || state.Tone.EqualizerPresetId != EqualizerPresets.CustomId
-                || state.Tone.EqualizerLayout != previous.Tone.EqualizerLayout)
+            if (Volatile.Read(ref _isApplyingGains) == 0)
             {
                 EqualizerBandCount = state.Tone.EqualizerLayout.BandCount;
                 EqualizerLabels = state.Tone.EqualizerLayout.Labels;
@@ -450,6 +457,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ToneProblemText));
         OnPropertyChanged(nameof(IsToneProblemVisible));
         OnPropertyChanged(nameof(EffectText));
+        OnPropertyChanged(nameof(GainDetailsText));
     }
 
     private void Sync(Action update)

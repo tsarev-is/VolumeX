@@ -315,17 +315,6 @@ public sealed class AudioBoostServiceTests
     }
 
     [Test]
-    public async Task GetStatus_ReturnsTheCurrentState()
-    {
-        using var service = CreateService();
-        await service.EnableAsync();
-
-        var state = await service.GetStatusAsync();
-
-        Assert.That(state, Is.SameAs(service.State));
-    }
-
-    [Test]
     public async Task Dispose_ReleasesTheEffectButKeepsThePreference()
     {
         var service = CreateService();

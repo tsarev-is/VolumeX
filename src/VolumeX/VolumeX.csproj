@@ -18,10 +18,6 @@
     </ItemGroup>
 
     <ItemGroup>
-        <InternalsVisibleTo Include="VolumeX.Tests" />
-    </ItemGroup>
-
-    <ItemGroup>
         <EmbeddedResource Update="Localization\Strings.resx">
             <Generator>PublicResXFileCodeGenerator</Generator>
             <LastGenOutput>Strings.Designer.cs</LastGenOutput>

@@ -31,15 +31,4 @@ public sealed record AudioDiagnostics(
     string OutputDevice,
     int MediaVolume,
     int MediaVolumeMax,
-    string AvailableEffects)
-{
-    /// <summary>
-    /// Placeholder before the platform reports anything.
-    /// </summary>
-    public static AudioDiagnostics Unknown { get; } = new("—", "—", "—", "—", 0, 0, "—");
-
-    /// <summary>
-    /// The system media volume is below its maximum, so the boost is not the only way to get louder.
-    /// </summary>
-    public bool IsMediaVolumeBelowMax => MediaVolumeMax > 0 && MediaVolume < MediaVolumeMax;
-}
+    string AvailableEffects);

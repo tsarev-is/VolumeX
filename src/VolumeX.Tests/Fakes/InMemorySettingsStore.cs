@@ -14,8 +14,6 @@ internal sealed class InMemorySettingsStore : ISettingsStore
 
     public ApplicationSettings Settings { get; private set; }
 
-    public int SaveCount { get; private set; }
-
     public ApplicationSettings Load()
     {
         return Settings;
@@ -24,6 +22,5 @@ internal sealed class InMemorySettingsStore : ISettingsStore
     public void Update(Func<ApplicationSettings, ApplicationSettings> change)
     {
         Settings = change(Settings);
-        SaveCount++;
     }
 }

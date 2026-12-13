@@ -9,9 +9,4 @@ public sealed class EffectUnavailableException : Exception
         : base(message)
     {
     }
-
-    public EffectUnavailableException(string message, Exception innerException)
-        : base(message, innerException)
-    {
-    }
 }

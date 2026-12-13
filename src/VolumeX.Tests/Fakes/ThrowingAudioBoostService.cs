@@ -22,64 +22,64 @@ internal sealed class ThrowingAudioBoostService : IAudioBoostService
         remove { }
     }
 
-    public Task EnableAsync(CancellationToken cancellationToken = default)
+    public Task EnableAsync()
     {
         return Task.FromException(_exception);
     }
 
-    public Task DisableAsync(CancellationToken cancellationToken = default)
+    public Task DisableAsync()
     {
         return Task.FromException(_exception);
     }
 
-    public Task SetGainAsync(double percentage, CancellationToken cancellationToken = default)
+    public Task ToggleAsync()
     {
         return Task.FromException(_exception);
     }
 
-    public Task SetEqualizerEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+    public Task SetGainAsync(double percentage)
     {
         return Task.FromException(_exception);
     }
 
-    public Task SetEqualizerPresetAsync(string presetId, CancellationToken cancellationToken = default)
+    public Task SetEqualizerEnabledAsync(bool enabled)
     {
         return Task.FromException(_exception);
     }
 
-    public Task SetEqualizerGainsAsync(IReadOnlyList<double> gainsDecibels, CancellationToken cancellationToken = default)
+    public Task SetEqualizerPresetAsync(string presetId)
     {
         return Task.FromException(_exception);
     }
 
-    public Task SetEqualizerBandCountAsync(int bandCount, CancellationToken cancellationToken = default)
+    public Task SetEqualizerGainsAsync(IReadOnlyList<double> gainsDecibels)
     {
         return Task.FromException(_exception);
     }
 
-    public Task SetBassEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+    public Task SetEqualizerBandCountAsync(int bandCount)
     {
         return Task.FromException(_exception);
     }
 
-    public Task SetBassAsync(double decibels, CancellationToken cancellationToken = default)
+    public Task SetBassEnabledAsync(bool enabled)
     {
         return Task.FromException(_exception);
     }
 
-    public Task DisableAllAsync(CancellationToken cancellationToken = default)
+    public Task SetBassAsync(double decibels)
     {
         return Task.FromException(_exception);
     }
 
-    public Task RestoreAsync(CancellationToken cancellationToken = default)
+    public Task DisableAllAsync()
     {
         return Task.FromException(_exception);
     }
 
-    public Task<AudioBoostState> GetStatusAsync(CancellationToken cancellationToken = default)
+    public Task RestoreAsync()
     {
-        return Task.FromResult(State);
+        return Task.FromException(_exception);
     }
 
     public void Dispose()

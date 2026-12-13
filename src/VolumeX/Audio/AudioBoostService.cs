@@ -32,6 +32,7 @@ public sealed class AudioBoostService : IAudioBoostService
     private bool _isEffectEnabled;
     private CancellationTokenSource? _healthCheck;
     private AudioBoostState _state;
+    private int _pendingSwitchOffs;
     private bool _disposed;
 
     public AudioBoostService(
@@ -66,48 +67,39 @@ public sealed class AudioBoostService : IAudioBoostService
 
     public event EventHandler<AudioBoostState>? StateChanged;
 
-    public async Task EnableAsync(CancellationToken cancellationToken = default)
+    public Task EnableAsync()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunExclusiveAsync(EnableCoreAsync);
+    }
+
+    public Task DisableAsync()
+    {
+        return RunSwitchOffAsync(DisableCoreAsync);
+    }
+
+    public Task ToggleAsync()
+    {
+        return RunExclusiveAsync(async () =>
         {
-            if (_state.IsEnabled && _effect is not null)
+            if (_state.IsEnabled)
             {
+                await DisableCoreAsync();
                 return;
             }
 
-            await ApplyAsync(_state with { IsEnabled = true }, isRecovery: false, cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            // In a fresh process nothing is switched on yet: bring back the equalizer and the bass level as well.
+            await RestoreCoreAsync();
+            if (!_state.IsEnabled)
+            {
+                await EnableCoreAsync();
+            }
+        });
     }
 
-    public async Task DisableAsync(CancellationToken cancellationToken = default)
+    public Task SetGainAsync(double percentage)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(cancellationToken);
-        try
-        {
-            // Lowering is immediate, so a cancelled caller cannot leave the gain half-way.
-            var next = _state with { Status = AudioBoostStatus.Disabled, IsEnabled = false, EffectName = null, Message = null };
-            await ApplyAsync(next, isRecovery: false, CancellationToken.None);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    public async Task SetGainAsync(double percentage, CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         var percent = GainCalculator.Normalize(percentage);
-
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunExclusiveAsync(async () =>
         {
             if (percent.Equals(_state.GainPercent))
             {
@@ -118,45 +110,32 @@ public sealed class AudioBoostService : IAudioBoostService
             var next = _state with { GainPercent = percent };
             if (next.IsEnabled && _effect is not null)
             {
-                await ApplyAsync(next, isRecovery: false, cancellationToken);
+                await ApplyAsync(next, isRecovery: false);
             }
             else
             {
                 Publish(next);
             }
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        });
     }
 
-    public async Task SetEqualizerEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+    public Task SetEqualizerEnabledAsync(bool enabled)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunExclusiveAsync(async () =>
         {
             if (enabled == _state.Tone.IsEqualizerEnabled && (!enabled || _effect is not null))
             {
                 return;
             }
 
-            await ApplyAsync(_state with { Tone = _state.Tone with { IsEqualizerEnabled = enabled } }, isRecovery: false, cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            await ApplyAsync(_state with { Tone = _state.Tone with { IsEqualizerEnabled = enabled } }, isRecovery: false);
+        });
     }
 
-    public async Task SetEqualizerPresetAsync(string presetId, CancellationToken cancellationToken = default)
+    public Task SetEqualizerPresetAsync(string presetId)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         var id = EqualizerPresets.NormalizeId(presetId);
-
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunExclusiveAsync(async () =>
         {
             if (id == _state.Tone.EqualizerPresetId)
             {
@@ -165,19 +144,13 @@ public sealed class AudioBoostService : IAudioBoostService
 
             SaveSettings(settings => settings with { EqualizerPresetId = id });
             var gains = GainsFor(id, _state.Tone.EqualizerLayout, _settingsStore.Load());
-            await ApplyToneChangeAsync(_state.Tone with { EqualizerPresetId = id, EqualizerGainsDecibels = gains }, cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            await ApplyToneChangeAsync(_state.Tone with { EqualizerPresetId = id, EqualizerGainsDecibels = gains });
+        });
     }
 
-    public async Task SetEqualizerGainsAsync(IReadOnlyList<double> gainsDecibels, CancellationToken cancellationToken = default)
+    public Task SetEqualizerGainsAsync(IReadOnlyList<double> gainsDecibels)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunExclusiveAsync(async () =>
         {
             // A curve for another layout (the band count changed while it was on its way) is carried over.
             var gains = EqualizerCurve.Normalize(gainsDecibels, _state.Tone.EqualizerLayout);
@@ -187,21 +160,14 @@ public sealed class AudioBoostService : IAudioBoostService
             }
 
             SaveSettings(settings => settings with { EqualizerPresetId = EqualizerPresets.CustomId, CustomEqualizerGainsDecibels = gains });
-            await ApplyToneChangeAsync(_state.Tone with { EqualizerPresetId = EqualizerPresets.CustomId, EqualizerGainsDecibels = gains }, cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            await ApplyToneChangeAsync(_state.Tone with { EqualizerPresetId = EqualizerPresets.CustomId, EqualizerGainsDecibels = gains });
+        });
     }
 
-    public async Task SetEqualizerBandCountAsync(int bandCount, CancellationToken cancellationToken = default)
+    public Task SetEqualizerBandCountAsync(int bandCount)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         var layout = EqualizerLayout.For(bandCount);
-
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunExclusiveAsync(async () =>
         {
             var tone = _state.Tone;
             if (layout == tone.EqualizerLayout)
@@ -219,40 +185,27 @@ public sealed class AudioBoostService : IAudioBoostService
                 EqualizerBandCount = layout.BandCount,
                 CustomEqualizerGainsDecibels = isCustom ? gains : settings.CustomEqualizerGainsDecibels,
             });
-            await ApplyToneChangeAsync(tone with { EqualizerLayout = layout, EqualizerGainsDecibels = gains }, cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            await ApplyToneChangeAsync(tone with { EqualizerLayout = layout, EqualizerGainsDecibels = gains });
+        });
     }
 
-    public async Task SetBassEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+    public Task SetBassEnabledAsync(bool enabled)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunExclusiveAsync(async () =>
         {
             if (enabled == _state.Tone.IsBassEnabled && (!enabled || _effect is not null))
             {
                 return;
             }
 
-            await ApplyAsync(_state with { Tone = _state.Tone with { IsBassEnabled = enabled } }, isRecovery: false, cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            await ApplyAsync(_state with { Tone = _state.Tone with { IsBassEnabled = enabled } }, isRecovery: false);
+        });
     }
 
-    public async Task SetBassAsync(double decibels, CancellationToken cancellationToken = default)
+    public Task SetBassAsync(double decibels)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         var level = ToneCurve.NormalizeBass(decibels);
-
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunExclusiveAsync(async () =>
         {
             if (level.Equals(_state.Tone.BassDecibels))
             {
@@ -260,103 +213,58 @@ public sealed class AudioBoostService : IAudioBoostService
             }
 
             SaveSettings(settings => settings with { BassDecibels = level });
-            await ApplyToneChangeAsync(_state.Tone with { BassDecibels = level }, cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            await ApplyToneChangeAsync(_state.Tone with { BassDecibels = level });
+        });
     }
 
-    public async Task DisableAllAsync(CancellationToken cancellationToken = default)
+    public Task DisableAllAsync()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunSwitchOffAsync(async () =>
         {
-            StopHealthCheck();
-            ReleaseEffect();
+            // Also clears what an earlier process left switched on and this one has not restored.
             SaveSettings(settings => settings with { IsEnabled = false, IsEqualizerEnabled = false, IsBassEnabled = false });
-            Publish(_state with
-            {
-                Status = AudioBoostStatus.Disabled,
-                IsEnabled = false,
-                EffectName = null,
-                Message = null,
-                Tone = _state.Tone with
+            await ApplyAsync(
+                _state with
                 {
                     Status = AudioBoostStatus.Disabled,
-                    IsEqualizerEnabled = false,
-                    IsBassEnabled = false,
-                    EffectName = null,
+                    IsEnabled = false,
                     Message = null,
+                    Tone = _state.Tone with
+                    {
+                        Status = AudioBoostStatus.Disabled,
+                        IsEqualizerEnabled = false,
+                        IsBassEnabled = false,
+                        Message = null,
+                    },
                 },
-            });
-        }
-        finally
-        {
-            _gate.Release();
-        }
+                isRecovery: false);
+        });
     }
 
-    public async Task RestoreAsync(CancellationToken cancellationToken = default)
+    public Task RestoreAsync()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        var settings = _settingsStore.Load();
-        if (!settings.IsEnabled && !settings.IsEqualizerEnabled && !settings.IsBassEnabled)
-        {
-            return;
-        }
-
-        await _gate.WaitAsync(cancellationToken);
-        try
-        {
-            if (_effect is not null)
-            {
-                return;
-            }
-
-            var next = _state with
-            {
-                IsEnabled = settings.IsEnabled,
-                Tone = _state.Tone with { IsEqualizerEnabled = settings.IsEqualizerEnabled, IsBassEnabled = settings.IsBassEnabled },
-            };
-            await ApplyAsync(next, isRecovery: false, cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    public Task<AudioBoostState> GetStatusAsync(CancellationToken cancellationToken = default)
-    {
-        return Task.FromResult(State);
+        return RunExclusiveAsync(RestoreCoreAsync);
     }
 
     /// <summary>
     /// Checks that the effect is still controlled by this app while anything is switched on and re-creates it
     /// otherwise, e.g. after the audio server restarted or another app took the effect over.
     /// </summary>
-    public async Task VerifyAsync(CancellationToken cancellationToken = default)
+    public Task VerifyAsync(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(cancellationToken);
-        try
-        {
-            if (!_state.IsAnyEnabled || _effect is { HasControl: true })
+        return RunExclusiveAsync(
+            async () =>
             {
-                return;
-            }
+                if (!_state.IsAnyEnabled || _effect is { HasControl: true })
+                {
+                    return;
+                }
 
-            _logger.LogWarning(_effect is null ? "Retrying to attach the sound effect." : $"Lost control of {_effect.Name}; re-creating it.");
-            ReleaseEffect();
-            await ApplyAsync(_state, isRecovery: true, cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+                _logger.LogWarning(_effect is null ? "Retrying to attach the sound effect." : $"Lost control of {_effect.Name}; re-creating it.");
+                ReleaseEffect();
+                await ApplyAsync(_state, isRecovery: true);
+            },
+            cancellationToken);
     }
 
     public void Dispose()
@@ -367,6 +275,7 @@ public sealed class AudioBoostService : IAudioBoostService
         }
 
         _disposed = true;
+        Interlocked.Increment(ref _pendingSwitchOffs);
         _lifetime.Cancel();
 
         // An operation in flight may still hold the effect; give it a moment, then release regardless.
@@ -388,6 +297,73 @@ public sealed class AudioBoostService : IAudioBoostService
     }
 
     /// <summary>
+    /// Runs one operation at a time, in the order they were requested.
+    /// </summary>
+    private async Task RunExclusiveAsync(Func<Task> operation, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            await operation();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Same as <see cref="RunExclusiveAsync"/>, but a gradual rise in progress stops where it is instead of
+    /// getting louder for as long as it takes. The operation must bring the effect to its whole new state.
+    /// </summary>
+    private Task RunSwitchOffAsync(Func<Task> operation)
+    {
+        Interlocked.Increment(ref _pendingSwitchOffs);
+        return RunExclusiveAsync(() =>
+        {
+            Interlocked.Decrement(ref _pendingSwitchOffs);
+            return operation();
+        });
+    }
+
+    private async Task EnableCoreAsync()
+    {
+        if (_state.IsEnabled && _effect is not null)
+        {
+            return;
+        }
+
+        await ApplyAsync(_state with { IsEnabled = true }, isRecovery: false);
+    }
+
+    private async Task DisableCoreAsync()
+    {
+        await ApplyAsync(_state with { Status = AudioBoostStatus.Disabled, IsEnabled = false, Message = null }, isRecovery: false);
+    }
+
+    /// <summary>
+    /// Re-applies the saved switches unless the effect is attached already. The device has accepted them before,
+    /// so a failure now is a lost effect: they stay on and the health check retries.
+    /// </summary>
+    private async Task RestoreCoreAsync()
+    {
+        var settings = _settingsStore.Load();
+        if (_effect is not null || !(settings.IsEnabled || settings.IsEqualizerEnabled || settings.IsBassEnabled))
+        {
+            return;
+        }
+
+        var next = _state with
+        {
+            IsEnabled = settings.IsEnabled,
+            Tone = _state.Tone with { IsEqualizerEnabled = settings.IsEqualizerEnabled, IsBassEnabled = settings.IsBassEnabled },
+        };
+        await ApplyAsync(next, isRecovery: true);
+    }
+
+    /// <summary>
     /// Brings the effect to <paramref name="requested"/>: attaches it when anything is on, releases it when
     /// nothing is, applies the frequency response and the gain, and publishes what actually happened.
     /// </summary>
@@ -395,13 +371,10 @@ public sealed class AudioBoostService : IAudioBoostService
     /// The state the user asked for.
     /// </param>
     /// <param name="isRecovery">
-    /// Re-creating a lost effect: failures keep everything switched on so the health check retries, and the
-    /// saved switches are left alone.
+    /// Re-creating a lost effect or the one an earlier process had: failures keep everything switched on so the
+    /// health check retries, and the saved switches are left alone.
     /// </param>
-    /// <param name="cancellationToken">
-    /// Stops the gradual rise; the effect is then released.
-    /// </param>
-    private async Task ApplyAsync(AudioBoostState requested, bool isRecovery, CancellationToken cancellationToken)
+    private async Task ApplyAsync(AudioBoostState requested, bool isRecovery)
     {
         if (!requested.IsAnyEnabled)
         {
@@ -434,8 +407,9 @@ public sealed class AudioBoostService : IAudioBoostService
         var settled = Settle(requested, effect.Name, toneProblem);
         if (!settled.IsAnyEnabled)
         {
+            // The device had an effect with bands before, so a recovery waits for it to come back.
             ReleaseEffect();
-            Commit(settled, isRecovery);
+            Commit(isRecovery ? Failed(requested, AudioBoostStatus.Error, toneProblem!, isRecovery) : settled, isRecovery);
             return;
         }
 
@@ -452,15 +426,8 @@ public sealed class AudioBoostService : IAudioBoostService
                 ApplyGain(gain);
             }
 
-            await RampLevelsAsync(levels, cancellationToken);
-            await RampGainAsync(gain, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            StopHealthCheck();
-            ReleaseEffect();
-            Publish(Settle(requested with { IsEnabled = false, Tone = requested.Tone with { IsEqualizerEnabled = false, IsBassEnabled = false } }, null, null));
-            throw;
+            await RampLevelsAsync(levels);
+            await RampGainAsync(gain);
         }
         catch (Exception exception)
         {
@@ -482,12 +449,12 @@ public sealed class AudioBoostService : IAudioBoostService
     /// Re-applies a changed equalizer curve or bass level while the effect is shaping the sound; otherwise only
     /// remembers it.
     /// </summary>
-    private async Task ApplyToneChangeAsync(ToneState tone, CancellationToken cancellationToken)
+    private async Task ApplyToneChangeAsync(ToneState tone)
     {
         var next = _state with { Tone = tone };
         if (tone.IsEnabled && _effect is not null)
         {
-            await ApplyAsync(next, isRecovery: false, cancellationToken);
+            await ApplyAsync(next, isRecovery: false);
         }
         else
         {
@@ -569,8 +536,8 @@ public sealed class AudioBoostService : IAudioBoostService
     }
 
     /// <summary>
-    /// Publishes <paramref name="state"/> and, unless recovering, saves its switches as the user's choice;
-    /// the health check runs while anything is switched on.
+    /// Publishes <paramref name="state"/> and, unless recovering, saves the switches that changed as the user's
+    /// choice; the health check runs while anything is switched on.
     /// </summary>
     private void Commit(AudioBoostState state, bool isRecovery)
     {
@@ -585,11 +552,17 @@ public sealed class AudioBoostService : IAudioBoostService
 
         if (!isRecovery)
         {
+            // A switch a recovery could not bring back is off here but still on in the settings: leave it there.
+            var previous = _state;
             SaveSettings(settings => settings with
             {
-                IsEnabled = state.IsEnabled,
-                IsEqualizerEnabled = state.Tone.IsEqualizerEnabled,
-                IsBassEnabled = state.Tone.IsBassEnabled,
+                IsEnabled = state.IsEnabled == previous.IsEnabled ? settings.IsEnabled : state.IsEnabled,
+                IsEqualizerEnabled = state.Tone.IsEqualizerEnabled == previous.Tone.IsEqualizerEnabled
+                    ? settings.IsEqualizerEnabled
+                    : state.Tone.IsEqualizerEnabled,
+                IsBassEnabled = state.Tone.IsBassEnabled == previous.Tone.IsBassEnabled
+                    ? settings.IsBassEnabled
+                    : state.Tone.IsBassEnabled,
             });
         }
 
@@ -607,7 +580,7 @@ public sealed class AudioBoostService : IAudioBoostService
     /// Moves every band to <paramref name="target"/>, in steps when any band rises by more than
     /// <see cref="AudioBoostServiceOptions.ToneRampStepDecibels"/>.
     /// </summary>
-    private async Task RampLevelsAsync(double[] target, CancellationToken cancellationToken)
+    private async Task RampLevelsAsync(double[] target)
     {
         var from = _appliedLevels;
         if (from.SequenceEqual(target))
@@ -619,9 +592,9 @@ public sealed class AudioBoostService : IAudioBoostService
         var count = Math.Max(1, (int)Math.Ceiling(rise / _options.ToneRampStepDecibels));
         for (var step = 1; step <= count; step++)
         {
-            if (step > 1 && _options.RampStepDelay > TimeSpan.Zero)
+            if (step > 1 && !await ContinueRampAsync())
             {
-                await Task.Delay(_options.RampStepDelay, _timeProvider, cancellationToken);
+                return;
             }
 
             var share = (double)step / count;
@@ -631,18 +604,31 @@ public sealed class AudioBoostService : IAudioBoostService
         }
     }
 
-    private async Task RampGainAsync(double targetDecibels, CancellationToken cancellationToken)
+    private async Task RampGainAsync(double targetDecibels)
     {
         var steps = GainRamp.Steps(_appliedGain, targetDecibels, _options.RampStepDecibels);
         for (var i = 0; i < steps.Count; i++)
         {
-            if (i > 0 && _options.RampStepDelay > TimeSpan.Zero)
+            if (i > 0 && !await ContinueRampAsync())
             {
-                await Task.Delay(_options.RampStepDelay, _timeProvider, cancellationToken);
+                return;
             }
 
             ApplyGain(steps[i]);
         }
+    }
+
+    /// <summary>
+    /// Pauses between two ramp steps; false when something is being switched off and the rise must stop.
+    /// </summary>
+    private async Task<bool> ContinueRampAsync()
+    {
+        if (_options.RampStepDelay > TimeSpan.Zero)
+        {
+            await Task.Delay(_options.RampStepDelay, _timeProvider);
+        }
+
+        return Volatile.Read(ref _pendingSwitchOffs) == 0;
     }
 
     private void ApplyGain(double decibels)
